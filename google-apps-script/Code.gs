@@ -5,6 +5,8 @@ const SPREADSHEET_ID_PROPERTY = "CHECKIN_SPREADSHEET_ID";
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const MEMBER_HEADERS = ["Member ID", "Name", "QR Token"];
 const ATTENDANCE_HEADERS = ["Member ID", "Name", "Checked In At"];
+const CHECKIN_OPENS_AT = new Date("2026-12-04T12:00:00+08:00").getTime();
+const CHECKIN_OPENS_LABEL = "12:00 PM Philippine Time on December 4, 2026";
 
 function setupEventCheckin() {
   const properties = PropertiesService.getScriptProperties();
@@ -19,6 +21,7 @@ function setupEventCheckin() {
   }
 
   properties.setProperty(SPREADSHEET_ID_PROPERTY, spreadsheet.getId());
+  applyPhilippinesTimezone_(spreadsheet);
   ensureSheet_(spreadsheet, MEMBERS_SHEET, MEMBER_HEADERS);
   ensureSheet_(spreadsheet, ATTENDANCE_SHEET, ATTENDANCE_HEADERS);
 
@@ -172,6 +175,9 @@ function getAttendance_() {
 }
 
 function checkIn_(token) {
+  if (new Date().getTime() < CHECKIN_OPENS_AT) {
+    throw new Error("Check-in opens at " + CHECKIN_OPENS_LABEL + ".");
+  }
   if (!UUID_PATTERN.test(token)) throw new Error("This QR code is not valid.");
 
   const lock = LockService.getScriptLock();
@@ -203,12 +209,20 @@ function checkIn_(token) {
     }
 
     const checkedInAt = new Date();
-    attendanceSheet.appendRow([member[0], member[1], checkedInAt]);
+    const philippinesCheckedInAt = Utilities.formatDate(
+      checkedInAt,
+      "Asia/Manila",
+      "M/d/yyyy h:mm:ss a"
+    );
+    attendanceSheet.appendRow([member[0], member[1], philippinesCheckedInAt]);
+    attendanceSheet
+      .getRange(attendanceSheet.getLastRow(), 3)
+      .setNumberFormat("m/d/yyyy h:mm:ss AM/PM");
     SpreadsheetApp.flush();
     return {
       status: "checked_in",
       name: String(member[1]),
-      checkedInAt: checkedInAt.toISOString(),
+      checkedInAt: toPhilippinesIso_(checkedInAt),
     };
   } finally {
     lock.releaseLock();
@@ -302,7 +316,9 @@ function isMember_(member) {
 function getSpreadsheet_() {
   const id = PropertiesService.getScriptProperties().getProperty(SPREADSHEET_ID_PROPERTY);
   if (!id) throw new Error("Run setupEventCheckin from the spreadsheet Apps Script project first.");
-  return SpreadsheetApp.openById(id);
+  const spreadsheet = SpreadsheetApp.openById(id);
+  applyPhilippinesTimezone_(spreadsheet);
+  return spreadsheet;
 }
 
 function getSheet_(name) {
@@ -335,9 +351,52 @@ function constantTimeEquals_(left, right) {
 }
 
 function toIso_(value) {
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return toPhilippinesIso_(value);
+  if (typeof value === "string") {
+    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s+(AM|PM)$/i.exec(value.trim());
+    if (match) {
+      let hour = Number(match[4]);
+      if (match[7].toUpperCase() === "PM" && hour !== 12) hour += 12;
+      if (match[7].toUpperCase() === "AM" && hour === 12) hour = 0;
+      return (
+        match[3].padStart(4, "0") + "-" +
+        match[1].padStart(2, "0") + "-" +
+        match[2].padStart(2, "0") + "T" +
+        String(hour).padStart(2, "0") + ":" +
+        match[5] + ":" +
+        match[6] + "+08:00"
+      );
+    }
+  }
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+  return Number.isNaN(parsed.getTime())
+    ? toPhilippinesIso_(new Date())
+    : toPhilippinesIso_(parsed);
+}
+
+function toPhilippinesIso_(value) {
+  return Utilities.formatDate(value, "Asia/Manila", "yyyy-MM-dd'T'HH:mm:ssXXX");
+}
+
+function applyPhilippinesTimezone_(spreadsheet) {
+  if (spreadsheet.getSpreadsheetTimeZone() !== "Asia/Manila") {
+    spreadsheet.setSpreadsheetTimeZone("Asia/Manila");
+  }
+  const attendanceSheet = spreadsheet.getSheetByName(ATTENDANCE_SHEET);
+  if (attendanceSheet) {
+    const lastRow = attendanceSheet.getLastRow();
+    if (lastRow >= 2) {
+      const timeRange = attendanceSheet.getRange(2, 3, lastRow - 1, 1);
+      const currentValues = timeRange.getValues();
+      const fixedValues = currentValues.map(function (row) {
+        return row[0] instanceof Date
+          ? [Utilities.formatDate(row[0], "Asia/Manila", "M/d/yyyy h:mm:ss a")]
+          : [String(row[0] || "")];
+      });
+      timeRange.setValues(fixedValues);
+      timeRange.setNumberFormat("@");
+    }
+  }
 }
 
 function jsonp_(callback, value) {

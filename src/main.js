@@ -6,6 +6,8 @@ const SHEET_CONFIG_KEY = "event-check-in.sheet.v1";
 const QR_PREFIX = "event-check-in:";
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROSTER_BATCH_SIZE = 10;
+const CHECKIN_OPENS_AT = Date.parse("2026-12-04T12:00:00+08:00");
+const CHECKIN_OPENS_LABEL = "12:00 PM Philippine Time on December 4, 2026";
 const starterNames = [
   "Jordan Lee",
   "Taylor Morgan",
@@ -180,7 +182,19 @@ function clearNotice() {
   elements.notice.textContent = "";
 }
 
+function getCheckinAvailability() {
+  const now = Date.now();
+  return {
+    available: now >= CHECKIN_OPENS_AT,
+    message:
+      now >= CHECKIN_OPENS_AT
+        ? ""
+        : `Check-in opens at ${CHECKIN_OPENS_LABEL}.`,
+  };
+}
+
 function render() {
+  const availability = getCheckinAvailability();
   const checkedIn = guests.filter((guest) => guest.checkedInAt);
   elements.memberCount.textContent = String(guests.length);
   elements.checkedInCount.textContent = String(checkedIn.length);
@@ -193,6 +207,13 @@ function render() {
   elements.sheetKey.value = sheetConfig?.key ?? "";
   elements.syncPending.disabled = !sheetConfig || checkedIn.every((guest) => guest.sheetSyncedAt);
   elements.refreshAttendance.disabled = !sheetConfig || attendanceRefreshing;
+  elements.startScanner.disabled = !availability.available;
+  elements.manualQr.disabled = !availability.available;
+  elements.manualCheckInForm.querySelector("button[type='submit']").disabled =
+    !availability.available;
+  if (!availability.available) {
+    elements.scannerStatus.textContent = availability.message;
+  }
   setSheetStatus(
     sheetConfig
       ? "Connected. The roster and check-ins will sync to Google Sheets."
@@ -262,6 +283,7 @@ function formatTime(value) {
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "Asia/Manila",
   }).format(new Date(value));
 }
 
@@ -728,7 +750,7 @@ elements.exportRaffle.addEventListener("click", () => {
     ...checkedIn.map((guest, index) => [
       index + 1,
       guest.name,
-      new Date(guest.checkedInAt).toISOString(),
+      formatTime(guest.checkedInAt),
     ]),
   ];
   downloadFile(
@@ -740,6 +762,12 @@ elements.exportRaffle.addEventListener("click", () => {
 });
 
 async function checkIn(rawValue) {
+  const availability = getCheckinAvailability();
+  if (!availability.available) {
+    showNotice(availability.message, "error");
+    return false;
+  }
+
   const token = tokenFromQr(rawValue);
   if (!token || !UUID_PATTERN.test(token)) {
     showNotice("That QR code is not an event check-in code.", "error");
@@ -819,6 +847,12 @@ elements.manualCheckInForm.addEventListener("submit", (event) => {
 
 async function startScanner() {
   if (scannerControls || scannerStarting) return;
+  const availability = getCheckinAvailability();
+  if (!availability.available) {
+    elements.scannerStatus.textContent = availability.message;
+    showNotice(availability.message, "error");
+    return;
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
     elements.scannerStatus.textContent = "Camera scanning requires localhost or a secure HTTPS connection.";
     return;
@@ -879,6 +913,10 @@ window.addEventListener("beforeunload", stopScanner);
 
 render();
 if (sheetConfig) refreshAttendanceFromSheet(true);
+
+window.setInterval(() => {
+  render();
+}, 30 * 1000);
 
 const checkinFromUrl = new URL(window.location.href).searchParams.get("checkin");
 if (checkinFromUrl) {
