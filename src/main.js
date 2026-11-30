@@ -343,12 +343,18 @@ elements.addMemberForm.addEventListener("submit", async (event) => {
   const nextGuests = [...guests, createGuest(name)];
   if (saveGuests(nextGuests)) {
     elements.memberName.value = "";
+    elements.memberList.lastElementChild?.scrollIntoView({ block: "nearest" });
+    elements.rosterStatus.textContent = `${name} added to the roster.`;
+    elements.rosterStatus.className = "roster-status";
     if (sheetConfig) {
       try {
         await syncRosterToSheet();
+        elements.rosterStatus.textContent = `${name} added and synced to Google Sheets.`;
         showNotice(`${name} was added and synced to Google Sheets.`);
       } catch (error) {
         console.error("Member was added locally, but roster sync failed.", error);
+        elements.rosterStatus.textContent = `${name} was added on this device, but Google Sheets sync failed.`;
+        elements.rosterStatus.className = "roster-status is-error";
         showNotice(
           `${name} was added on this device, but the Google Sheets roster could not be updated. Retry “Connect & sync roster”.`,
           "error"
