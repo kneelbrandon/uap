@@ -14,7 +14,9 @@ The starter roster contains fictional demo names. Add names in the app, view an
 individual QR code, or print QR cards for the whole roster. On event day, start
 the camera and scan each member's code. A second scan does not create another
 raffle entry. If camera scanning is unavailable, paste the QR text into the
-manual check-in field.
+manual check-in field. Check-in opens at 12:00 PM Philippine Time on December
+4, 2026. Update both the scanner site and Apps Script deployment to enforce the
+opening time across all check-in methods.
 
 Without a Google Sheets connection, QR codes contain a scanner-only token and
 must be scanned from inside the app. After connecting Google Sheets, newly

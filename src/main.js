@@ -355,10 +355,15 @@ async function showQr(guest) {
 elements.addMemberForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearNotice();
+  elements.rosterStatus.textContent = "";
+  elements.rosterStatus.className = "roster-status";
   const name = elements.memberName.value.trim();
   if (!name) return;
   if (guests.some((guest) => guest.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
-    showNotice("A member with that name is already on the roster.", "error");
+    const message = "A member with that name is already on the roster.";
+    elements.rosterStatus.textContent = message;
+    elements.rosterStatus.className = "roster-status is-error";
+    showNotice(message, "error");
     return;
   }
 
@@ -386,6 +391,10 @@ elements.addMemberForm.addEventListener("submit", async (event) => {
     } else {
       showNotice(`${name} was added. Their unique QR code is ready.`);
     }
+  } else {
+    elements.rosterStatus.textContent =
+      "Could not save this guest in this browser. Check available storage and try again.";
+    elements.rosterStatus.className = "roster-status is-error";
   }
 });
 
