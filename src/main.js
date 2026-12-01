@@ -47,6 +47,7 @@ const elements = {
   sheetEndpoint: document.querySelector("#sheet-endpoint"),
   sheetKey: document.querySelector("#sheet-key"),
   saveSheetConfig: document.querySelector("#save-sheet-config"),
+  syncRoster: document.querySelector("#sync-roster"),
   syncPending: document.querySelector("#sync-pending"),
   sheetStatus: document.querySelector("#sheet-status"),
   sheetSetup: document.querySelector(".sheet-setup"),
@@ -62,6 +63,7 @@ let scannerControls = null;
 let scannerBusy = false;
 let scannerStarting = false;
 let attendanceRefreshing = false;
+let rosterSyncing = false;
 let rosterRevision = 0;
 let rosterSyncQueue = Promise.resolve();
 let sheetConfig = loadSheetConfig();
@@ -208,6 +210,7 @@ function render() {
   elements.emptyRaffle.hidden = checkedIn.length > 0;
   elements.sheetEndpoint.value = sheetConfig?.endpoint ?? "";
   elements.sheetKey.value = sheetConfig?.key ?? "";
+  elements.syncRoster.disabled = !sheetConfig || rosterSyncing;
   elements.syncPending.disabled = !sheetConfig || checkedIn.every((guest) => guest.sheetSyncedAt);
   elements.refreshAttendance.disabled = !sheetConfig || attendanceRefreshing;
   elements.startScanner.disabled = !availability.available;
@@ -378,7 +381,7 @@ elements.addMemberForm.addEventListener("submit", async (event) => {
     elements.rosterStatus.className = "roster-status";
     if (sheetConfig) {
       try {
-        await syncRosterToSheet();
+        await syncMemberToSheet(nextGuests[nextGuests.length - 1]);
         elements.rosterStatus.textContent = `${name} added and synced to Google Sheets.`;
         showNotice(`${name} was added and synced to Google Sheets.`);
       } catch (error) {
@@ -580,9 +583,20 @@ function callSheet(action, parameters = {}) {
   });
 }
 
-function syncRosterToSheet() {
+function syncRosterToSheet(replace = true) {
   if (!sheetConfig) throw new Error("Connect Google Sheets before syncing the roster.");
-  return queueRosterOperation(syncCurrentRosterToSheet);
+  return queueRosterOperation(() => syncCurrentRosterToSheet(replace));
+}
+
+function syncMemberToSheet(member) {
+  if (!sheetConfig) throw new Error("Connect Google Sheets before syncing the roster.");
+  return queueRosterOperation(() =>
+    callSheet("sync", {
+      members: [{ id: member.id, name: member.name, token: member.token }],
+      replace: false,
+      finalize: false,
+    })
+  );
 }
 
 function queueRosterOperation(operation) {
@@ -599,17 +613,17 @@ async function waitForRosterOperations() {
   } while (queue !== rosterSyncQueue);
 }
 
-async function syncCurrentRosterToSheet() {
+async function syncCurrentRosterToSheet(replace) {
   const roster = guests.map(({ id, name, token }) => ({ id, name, token }));
   if (roster.length === 0) {
-    await callSheet("sync", { members: [], replace: true, finalize: true });
+    if (replace) await callSheet("sync", { members: [], replace: true, finalize: true });
     return;
   }
   for (let index = 0; index < roster.length; index += ROSTER_BATCH_SIZE) {
     await callSheet("sync", {
       members: roster.slice(index, index + ROSTER_BATCH_SIZE),
-      replace: index === 0,
-      finalize: index + ROSTER_BATCH_SIZE >= roster.length,
+      replace: replace && index === 0,
+      finalize: replace && index + ROSTER_BATCH_SIZE >= roster.length,
     });
   }
 }
@@ -645,18 +659,28 @@ function validateSheetAttendance(result) {
   return result;
 }
 
+function localMembersMissingFromSheet(result) {
+  const sheetMemberIds = new Set(result.members.map((member) => member.id));
+  return guests.filter((guest) => !sheetMemberIds.has(guest.id));
+}
+
 function applySheetAttendance(result) {
   const localMembers = new Map(guests.map((guest) => [guest.id, guest]));
+  const sheetMembers = new Map(result.members.map((member) => [member.id, member]));
+  const mergedMembers = new Map(localMembers);
   const sheetAttendance = new Map(result.attendance.map((entry) => [entry.id, entry]));
-  const merged = result.members.map((member) => {
+  result.members.forEach((member) => mergedMembers.set(member.id, member));
+  const merged = Array.from(mergedMembers.values()).map((member) => {
     const local = localMembers.get(member.id);
     const attendance = sheetAttendance.get(member.id);
+    const missingFromSheet = !sheetMembers.has(member.id);
     return {
       ...member,
       checkedInAt:
         attendance?.checkedInAt ??
-        (local?.sheetSyncedAt ? null : local?.checkedInAt ?? null),
-      sheetSyncedAt: attendance?.checkedInAt ?? null,
+        (missingFromSheet || !local?.sheetSyncedAt ? local?.checkedInAt ?? null : null),
+      sheetSyncedAt:
+        attendance?.checkedInAt ?? (missingFromSheet ? local?.sheetSyncedAt ?? null : null),
     };
   });
 
@@ -682,17 +706,26 @@ async function refreshAttendanceFromSheet(quiet = false) {
       setSheetStatus(message, "error");
       if (!quiet) showNotice(message, "error");
     } else {
+      const missingLocalMembers = localMembersMissingFromSheet(result);
       applySheetAttendance(result);
-      setSheetStatus(
-        `Refreshed from Google Sheets. ${result.attendance.length} guest${
-          result.attendance.length === 1 ? "" : "s"
-        } checked in.`,
-        "success"
-      );
-      if (!quiet) {
-        showNotice(
-          `${result.attendance.length} check-in${result.attendance.length === 1 ? "" : "s"} loaded from Google Sheets.`
+      if (missingLocalMembers.length) {
+        const message =
+          `${missingLocalMembers.length} local member${missingLocalMembers.length === 1 ? " is" : "s are"} missing from Sheets. ` +
+          "They were kept on this device. Choose “Sync local roster to Sheets” to restore them.";
+        setSheetStatus(message, "error");
+        if (!quiet) showNotice(message, "error");
+      } else {
+        setSheetStatus(
+          `Refreshed from Google Sheets. ${result.attendance.length} guest${
+            result.attendance.length === 1 ? "" : "s"
+          } checked in.`,
+          "success"
         );
+        if (!quiet) {
+          showNotice(
+            `${result.attendance.length} check-in${result.attendance.length === 1 ? "" : "s"} loaded from Google Sheets.`
+          );
+        }
       }
     }
   } catch (error) {
@@ -727,19 +760,26 @@ elements.sheetConfigForm.addEventListener("submit", async (event) => {
       requestedRosterRevision = rosterRevision;
       result = validateSheetAttendance(await callSheet("attendance"));
     }
+    const missingLocalMembers =
+      requestedRosterRevision === rosterRevision ? localMembersMissingFromSheet(result) : [];
     if (requestedRosterRevision === rosterRevision) {
       applySheetAttendance(result);
     }
     render();
-    if (requestedRosterRevision === rosterRevision) {
-      setSheetStatus(
-        `Connected. ${guests.length} registered members and ${result.attendance.length} check-ins loaded from Google Sheets.`,
-        "success"
-      );
-    } else {
+    if (requestedRosterRevision !== rosterRevision) {
       setSheetStatus(
         "Connected. The local roster changed during connection, so it was kept on this device. Sync again to update Google Sheets.",
         "error"
+      );
+    } else if (missingLocalMembers.length) {
+      setSheetStatus(
+        `${missingLocalMembers.length} local member${missingLocalMembers.length === 1 ? " is" : "s are"} missing from Sheets. They were kept on this device; choose “Sync local roster to Sheets” to restore them.`,
+        "error"
+      );
+    } else {
+      setSheetStatus(
+        `Connected. ${guests.length} registered members and ${result.attendance.length} check-ins loaded from Google Sheets.`,
+        "success"
       );
     }
     elements.sheetSetup.open = false;
@@ -755,6 +795,31 @@ elements.sheetConfigForm.addEventListener("submit", async (event) => {
 });
 
 elements.refreshAttendance.addEventListener("click", () => refreshAttendanceFromSheet());
+
+elements.syncRoster.addEventListener("click", async () => {
+  if (!sheetConfig || rosterSyncing) return;
+  rosterSyncing = true;
+  elements.syncRoster.disabled = true;
+  elements.syncRoster.textContent = "Syncing roster…";
+  setSheetStatus(`Adding or updating ${guests.length} local members in Google Sheets…`);
+  try {
+    await syncRosterToSheet(false);
+    setSheetStatus(
+      `Synced ${guests.length} local members. Existing Google Sheets rows were preserved.`,
+      "success"
+    );
+    showNotice(`Synced ${guests.length} local members to Google Sheets.`);
+  } catch (error) {
+    console.error("Could not sync the local roster to Google Sheets.", error);
+    const message = error instanceof Error ? error.message : "Roster sync failed.";
+    setSheetStatus(message, "error");
+    showNotice(`Could not sync the local roster: ${message}`, "error");
+  } finally {
+    rosterSyncing = false;
+    elements.syncRoster.textContent = "Sync local roster to Sheets";
+    elements.syncRoster.disabled = !sheetConfig;
+  }
+});
 
 elements.syncPending.addEventListener("click", async () => {
   if (!sheetConfig) return;

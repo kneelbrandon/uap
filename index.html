@@ -141,7 +141,7 @@
               <span class="summary-action">Connect</span>
             </summary>
             <p class="panel-copy">
-              Load the registered guests and check-ins already in your sheet. A roster is uploaded only if the Members tab is empty.
+              Load guests and check-ins from Sheets, or safely add/update the local roster without removing existing rows.
             </p>
             <form id="sheet-config-form" class="sheet-config-form">
               <label for="sheet-endpoint">Apps Script web app URL</label>
@@ -163,6 +163,9 @@
               <div class="sheet-actions">
                 <button id="save-sheet-config" class="button button-primary" type="submit">
                   Connect &amp; load roster
+                </button>
+                <button id="sync-roster" class="button button-secondary" type="button" disabled>
+                  Sync local roster to Sheets
                 </button>
               </div>
             </form>

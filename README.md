@@ -76,10 +76,17 @@ project instead:
    cards. Connected QR cards open the Apps Script endpoint directly, which
    records attendance without opening the scanner site's localhost URL.
 
+If the app has more registered guests than the Members tab, export the roster
+first as a backup, then choose **Sync local roster to Sheets** in the Google
+Sheets panel. This adds or updates local members without deleting existing
+sheet rows. Deploy the latest `google-apps-script/Code.gs` for in-place roster
+updates.
+
 The script creates `Members` and `Attendance` tabs. The app syncs its registered
-roster, then appends each first check-in to `Attendance`. Re-scans do not create
-another entry. If the connection drops, the scan stays in the app's local list
-as **Pending**; reconnect and choose **Retry pending check-ins**.
+roster, then appends each first check-in to `Attendance`. Adding a member
+updates or appends that row without rewriting the existing roster. Re-scans do
+not create another entry. If the connection drops, the scan stays in the app's
+local list as **Pending**; reconnect and choose **Retry pending check-ins**.
 Use **Refresh from Sheets** to load attendance recorded by guest QR scans or
 check-ins from another device.
 

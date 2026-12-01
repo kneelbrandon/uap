@@ -111,20 +111,38 @@ function syncMembers_(membersJson, replace, finalize) {
   try {
     const sheet = getSheet_(MEMBERS_SHEET);
     const lastRow = sheet.getLastRow();
-    const rosterById = new Map();
+    const rowById = new Map();
     if (!replace && lastRow > 1) {
-      sheet.getRange(2, 1, lastRow - 1, MEMBER_HEADERS.length).getValues().forEach(function (row) {
-        rosterById.set(String(row[0]), row);
+      sheet.getRange(2, 1, lastRow - 1, MEMBER_HEADERS.length).getValues().forEach(function (row, index) {
+        const id = String(row[0] || "");
+        if (id) rowById.set(id, index + 2);
       });
     }
-    members.forEach(function (member) {
-      rosterById.set(member.id, [member.id, member.name, member.token]);
-    });
 
-    if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, MEMBER_HEADERS.length).clearContent();
-    const rows = Array.from(rosterById.values());
-    if (rows.length) sheet.getRange(2, 1, rows.length, MEMBER_HEADERS.length).setValues(rows);
-    if (finalize) removeAttendanceOutsideRoster_(rosterById);
+    if (replace) {
+      if (lastRow > 1) sheet.getRange(2, 1, lastRow - 1, MEMBER_HEADERS.length).clearContent();
+      const rows = members.map(function (member) {
+        return [member.id, member.name, member.token];
+      });
+      if (rows.length) sheet.getRange(2, 1, rows.length, MEMBER_HEADERS.length).setValues(rows);
+      members.forEach(function (member, index) {
+        rowById.set(member.id, index + 2);
+      });
+    } else {
+      members.forEach(function (member) {
+        const values = [member.id, member.name, member.token];
+        const row = rowById.get(member.id);
+        if (row) {
+          sheet.getRange(row, 1, 1, MEMBER_HEADERS.length).setValues([values]);
+        } else {
+          const newRow = Math.max(sheet.getLastRow() + 1, 2);
+          sheet.getRange(newRow, 1, 1, MEMBER_HEADERS.length).setValues([values]);
+          rowById.set(member.id, newRow);
+        }
+      });
+    }
+
+    if (finalize) removeAttendanceOutsideRoster_(rowById);
     SpreadsheetApp.flush();
     return { count: members.length };
   } finally {
