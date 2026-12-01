@@ -62,6 +62,8 @@ let scannerControls = null;
 let scannerBusy = false;
 let scannerStarting = false;
 let attendanceRefreshing = false;
+let rosterRevision = 0;
+let rosterSyncQueue = Promise.resolve();
 let sheetConfig = loadSheetConfig();
 
 function createGuest(name) {
@@ -158,10 +160,11 @@ function tokenFromQr(rawValue) {
   }
 }
 
-function saveGuests(nextGuests = guests) {
+function saveGuests(nextGuests = guests, rosterChanged = false) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(nextGuests));
     guests = nextGuests;
+    if (rosterChanged) rosterRevision += 1;
     render();
     return true;
   } catch (error) {
@@ -304,10 +307,10 @@ async function removeGuest(guest, removeButton) {
 
   try {
     if (sheetConfig) {
-      await callSheet("remove", { id: guest.id });
+      await queueRosterOperation(() => callSheet("remove", { id: guest.id }));
     }
 
-    if (!saveGuests(guests.filter((item) => item.id !== guest.id))) {
+    if (!saveGuests(guests.filter((item) => item.id !== guest.id), true)) {
       elements.rosterStatus.textContent = `Could not remove ${guest.name}. Check this device’s browser storage and try again.`;
       elements.rosterStatus.className = "roster-status is-error";
       if (removeButton) {
@@ -368,7 +371,7 @@ elements.addMemberForm.addEventListener("submit", async (event) => {
   }
 
   const nextGuests = [...guests, createGuest(name)];
-  if (saveGuests(nextGuests)) {
+  if (saveGuests(nextGuests, true)) {
     elements.memberName.value = "";
     elements.memberList.lastElementChild?.scrollIntoView({ block: "nearest" });
     elements.rosterStatus.textContent = `${name} added to the roster.`;
@@ -489,7 +492,7 @@ elements.importRoster.addEventListener("change", async (event) => {
       token: guest.token,
       checkedInAt: null,
     }));
-    if (saveGuests(nextGuests)) {
+    if (saveGuests(nextGuests, true)) {
       if (sheetConfig) {
         try {
           await syncRosterToSheet();
@@ -577,8 +580,26 @@ function callSheet(action, parameters = {}) {
   });
 }
 
-async function syncRosterToSheet() {
+function syncRosterToSheet() {
   if (!sheetConfig) throw new Error("Connect Google Sheets before syncing the roster.");
+  return queueRosterOperation(syncCurrentRosterToSheet);
+}
+
+function queueRosterOperation(operation) {
+  const sync = rosterSyncQueue.catch(() => {}).then(operation);
+  rosterSyncQueue = sync;
+  return sync;
+}
+
+async function waitForRosterOperations() {
+  let queue;
+  do {
+    queue = rosterSyncQueue;
+    await queue;
+  } while (queue !== rosterSyncQueue);
+}
+
+async function syncCurrentRosterToSheet() {
   const roster = guests.map(({ id, name, token }) => ({ id, name, token }));
   if (roster.length === 0) {
     await callSheet("sync", { members: [], replace: true, finalize: true });
@@ -652,18 +673,27 @@ async function refreshAttendanceFromSheet(quiet = false) {
   elements.refreshAttendance.textContent = "Refreshing…";
   setSheetStatus("Loading the roster and attendance from Google Sheets…");
   try {
+    await waitForRosterOperations();
+    const requestedRosterRevision = rosterRevision;
     const result = validateSheetAttendance(await callSheet("attendance"));
-    applySheetAttendance(result);
-    setSheetStatus(
-      `Refreshed from Google Sheets. ${result.attendance.length} guest${
-        result.attendance.length === 1 ? "" : "s"
-      } checked in.`,
-      "success"
-    );
-    if (!quiet) {
-      showNotice(
-        `${result.attendance.length} check-in${result.attendance.length === 1 ? "" : "s"} loaded from Google Sheets.`
+    if (requestedRosterRevision !== rosterRevision) {
+      const message =
+        "The local roster changed while Sheets was loading. Kept the current roster; refresh again to load attendance.";
+      setSheetStatus(message, "error");
+      if (!quiet) showNotice(message, "error");
+    } else {
+      applySheetAttendance(result);
+      setSheetStatus(
+        `Refreshed from Google Sheets. ${result.attendance.length} guest${
+          result.attendance.length === 1 ? "" : "s"
+        } checked in.`,
+        "success"
       );
+      if (!quiet) {
+        showNotice(
+          `${result.attendance.length} check-in${result.attendance.length === 1 ? "" : "s"} loaded from Google Sheets.`
+        );
+      }
     }
   } catch (error) {
     console.error("Could not refresh attendance from Google Sheets.", error);
@@ -689,17 +719,29 @@ elements.sheetConfigForm.addEventListener("submit", async (event) => {
     const nextConfig = { endpoint, key };
     localStorage.setItem(SHEET_CONFIG_KEY, JSON.stringify(nextConfig));
     sheetConfig = nextConfig;
+    let requestedRosterRevision = rosterRevision;
     let result = validateSheetAttendance(await callSheet("attendance"));
     if (result.members.length === 0) {
       await syncRosterToSheet();
+      await waitForRosterOperations();
+      requestedRosterRevision = rosterRevision;
       result = validateSheetAttendance(await callSheet("attendance"));
     }
-    applySheetAttendance(result);
+    if (requestedRosterRevision === rosterRevision) {
+      applySheetAttendance(result);
+    }
     render();
-    setSheetStatus(
-      `Connected. ${guests.length} registered members and ${result.attendance.length} check-ins loaded from Google Sheets.`,
-      "success"
-    );
+    if (requestedRosterRevision === rosterRevision) {
+      setSheetStatus(
+        `Connected. ${guests.length} registered members and ${result.attendance.length} check-ins loaded from Google Sheets.`,
+        "success"
+      );
+    } else {
+      setSheetStatus(
+        "Connected. The local roster changed during connection, so it was kept on this device. Sync again to update Google Sheets.",
+        "error"
+      );
+    }
     elements.sheetSetup.open = false;
   } catch (error) {
     console.error("Could not connect or sync the Google Sheets roster.", error);
